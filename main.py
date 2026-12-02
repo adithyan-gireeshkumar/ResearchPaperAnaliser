@@ -1,6 +1,10 @@
-"""Application entrypoint for launching the Research Paper Assistant server."""
+"""Application entrypoint for local Uvicorn and serverless ASGI hosts (e.g., Vercel)."""
 
 import uvicorn
+
+from app.main import app
+
+__all__ = ["app", "main"]
 
 
 def main() -> None:

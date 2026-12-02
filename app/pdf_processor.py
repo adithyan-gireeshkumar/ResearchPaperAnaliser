@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import pymupdf
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
 _GENERIC_TITLES = {"", "untitled", "document", "microsoft word", "paper", "pdf"}
 
@@ -76,34 +77,31 @@ def process_pdf_bytes(
         raise PDFExtractionError(f"Uploaded file '{filename}' is empty.")
 
     try:
-        pdf_doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+        reader = PdfReader(io.BytesIO(file_bytes))
+        page_count = len(reader.pages)
     except Exception as exc:
         raise PDFExtractionError(f"Could not parse '{filename}' as a valid PDF: {exc}") from exc
 
-    try:
-        page_count = len(pdf_doc)
-        if page_count == 0:
-            raise PDFExtractionError(f"PDF '{filename}' contains 0 pages.")
+    if page_count == 0:
+        raise PDFExtractionError(f"PDF '{filename}' contains 0 pages.")
 
-        page_docs: list[tuple[int, str]] = []
-        low_text_pages = 0
-        for idx in range(page_count):
-            raw_text = pdf_doc[idx].get_text("text") or ""
-            cleaned = clean_extracted_text(raw_text)
-            if len(cleaned) < 30:
-                low_text_pages += 1
-            if cleaned:
-                page_docs.append((idx + 1, cleaned))
+    page_docs: list[tuple[int, str]] = []
+    low_text_pages = 0
+    for idx, page in enumerate(reader.pages):
+        raw_text = page.extract_text() or ""
+        cleaned = clean_extracted_text(raw_text)
+        if len(cleaned) < 30:
+            low_text_pages += 1
+        if cleaned:
+            page_docs.append((idx + 1, cleaned))
 
-        if not page_docs:
-            raise PDFExtractionError(
-                f"No extractable text found in '{filename}'. It may be a scanned/image-only PDF."
-            )
+    if not page_docs:
+        raise PDFExtractionError(
+            f"No extractable text found in '{filename}'. It may be a scanned/image-only PDF."
+        )
 
-        raw_meta_title = (pdf_doc.metadata or {}).get("title")
-        title = infer_paper_title(raw_meta_title, filename, page_docs[0][1])
-    finally:
-        pdf_doc.close()
+    raw_meta_title = getattr(reader.metadata, "title", None) if reader.metadata else None
+    title = infer_paper_title(raw_meta_title, filename, page_docs[0][1])
 
     warnings: list[str] = []
     if low_text_pages > 0:

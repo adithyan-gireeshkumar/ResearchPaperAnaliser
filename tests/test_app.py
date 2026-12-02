@@ -127,6 +127,28 @@ def test_vector_store_add_search_persist_and_remove(tmp_path: Path):
     assert [p.paper_id for p in reloaded.list_papers()] == ["paper_2"]
 
 
+def test_vercel_defaults_and_hash_embeddings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    vercel_settings = Settings()
+    assert str(vercel_settings.data_dir).endswith("research_paper_assistant")
+
+    from main import app as root_app
+
+    assert root_app is not None
+
+    local_settings = Settings(groq_api_key="test-key", data_dir=tmp_path / "hash_data")
+    store = PaperVectorStore(local_settings)
+    p = process_pdf_bytes(
+        make_pdf_bytes("Hash Embedding Paper", ["FAISS cosine similarity with dense hashed vectors."]),
+        filename="hash.pdf",
+        paper_id="hash_1",
+    )
+    store.add_paper(p)
+    hits = store.similarity_search("FAISS dense hashed vectors", k=2)
+    assert hits and hits[0].paper_id == "hash_1"
+
+
 def test_langgraph_workflows_qa_extract_and_compare(tmp_path: Path):
     settings = Settings(groq_api_key="test-key", data_dir=tmp_path / "data")
     store = PaperVectorStore(settings, embeddings=DeterministicEmbeddings())

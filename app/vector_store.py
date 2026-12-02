@@ -2,20 +2,58 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shutil
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 
-from langchain_community.embeddings import FastEmbedEmbeddings
-from langchain_community.vectorstores import FAISS
+import faiss
+import numpy as np
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
 from app.config import Settings
 from app.pdf_processor import ProcessedPaper
+
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+
+
+class HashNgramEmbeddings(Embeddings):
+    """Lightweight L2-normalized dense embeddings using word and subword feature hashing."""
+
+    def __init__(self, dim: int = 384) -> None:
+        self.dim = dim
+
+    def _hash_feature(self, feature: str, weight: float, vec: np.ndarray) -> None:
+        digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+        bucket = int.from_bytes(digest[:4], "little") % self.dim
+        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+        vec[bucket] += sign * weight
+
+    def _embed(self, text: str) -> list[float]:
+        vec = np.zeros(self.dim, dtype=np.float32)
+        tokens = _TOKEN_RE.findall(text.lower())
+        for idx, token in enumerate(tokens):
+            self._hash_feature(f"w:{token}", 1.5, vec)
+            if idx + 1 < len(tokens):
+                self._hash_feature(f"b:{token}_{tokens[idx + 1]}", 1.0, vec)
+            if len(token) >= 4:
+                for pos in range(len(token) - 2):
+                    self._hash_feature(f"c:{token[pos : pos + 3]}", 0.4, vec)
+
+        norm = float(np.linalg.norm(vec))
+        if norm > 0.0:
+            vec /= norm
+        return vec.tolist()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
 
 
 @dataclass
@@ -68,8 +106,17 @@ def _doc_to_chunk(doc: Document, score: float = 0.0) -> RetrievedChunk:
     )
 
 
+def _normalize_vectors(vectors: list[list[float]]) -> np.ndarray:
+    arr = np.asarray(vectors, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms = np.where(norms == 0.0, 1.0, norms)
+    return arr / norms
+
+
 class PaperVectorStore:
-    """Manages a persistent LangChain FAISS index and paper metadata manifest."""
+    """Manages a persistent FAISS index and paper metadata manifest."""
 
     def __init__(
         self,
@@ -79,7 +126,8 @@ class PaperVectorStore:
         self._settings = settings
         self._embeddings_instance = embeddings
         self._lock = threading.RLock()
-        self._vector_store: FAISS | None = None
+        self._index: faiss.IndexFlatIP | None = None
+        self._documents: list[Document] = []
         self._papers: dict[str, PaperRecord] = {}
 
         self._settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -89,9 +137,14 @@ class PaperVectorStore:
     @property
     def embeddings(self) -> Embeddings:
         if self._embeddings_instance is None:
-            self._embeddings_instance = FastEmbedEmbeddings(
-                model_name=self._settings.embedding_model
-            )
+            if self._settings.embedding_provider == "fastembed":
+                from langchain_community.embeddings import FastEmbedEmbeddings
+
+                self._embeddings_instance = FastEmbedEmbeddings(
+                    model_name=self._settings.embedding_model
+                )
+            else:
+                self._embeddings_instance = HashNgramEmbeddings()
         return self._embeddings_instance
 
     def _load_manifest(self) -> None:
@@ -115,21 +168,49 @@ class PaperVectorStore:
 
     def _load_faiss_if_present(self) -> None:
         faiss_dir = self._settings.faiss_dir
-        if (faiss_dir / "index.faiss").exists() and (faiss_dir / "index.pkl").exists():
-            self._vector_store = FAISS.load_local(
-                str(faiss_dir),
-                self.embeddings,
-                allow_dangerous_deserialization=True,
-            )
+        index_path = faiss_dir / "index.faiss"
+        docs_path = faiss_dir / "documents.json"
+        if not (index_path.exists() and docs_path.exists()):
+            return
+        try:
+            self._index = faiss.read_index(str(index_path))
+            raw_docs = json.loads(docs_path.read_text(encoding="utf-8"))
+            self._documents = [
+                Document(page_content=item["page_content"], metadata=item.get("metadata", {}))
+                for item in raw_docs
+            ]
+        except Exception:
+            self._index = None
+            self._documents = []
 
     def _persist_faiss(self) -> None:
         faiss_dir = self._settings.faiss_dir
-        if self._vector_store is None:
+        if self._index is None or not self._documents:
             if faiss_dir.exists():
                 shutil.rmtree(faiss_dir)
             return
         faiss_dir.mkdir(parents=True, exist_ok=True)
-        self._vector_store.save_local(str(faiss_dir))
+        faiss.write_index(self._index, str(faiss_dir / "index.faiss"))
+        serialized_docs = [
+            {"page_content": doc.page_content, "metadata": doc.metadata}
+            for doc in self._documents
+        ]
+        (faiss_dir / "documents.json").write_text(
+            json.dumps(serialized_docs), encoding="utf-8"
+        )
+
+    def _rebuild_index_from_documents(self, docs: list[Document]) -> None:
+        if not docs:
+            self._index = None
+            self._documents = []
+            return
+        matrix = _normalize_vectors(
+            self.embeddings.embed_documents([doc.page_content for doc in docs])
+        )
+        index = faiss.IndexFlatIP(matrix.shape[1])
+        index.add(matrix)
+        self._index = index
+        self._documents = list(docs)
 
     def list_papers(self) -> list[PaperRecord]:
         with self._lock:
@@ -141,9 +222,7 @@ class PaperVectorStore:
 
     def total_chunks(self) -> int:
         with self._lock:
-            if self._vector_store is None:
-                return 0
-            return len(self._vector_store.docstore._dict)
+            return len(self._documents)
 
     def add_paper(self, processed: ProcessedPaper) -> PaperRecord:
         """Index all chunks of a processed paper into FAISS and persist state."""
@@ -151,10 +230,13 @@ class PaperVectorStore:
             raise ValueError(f"Paper '{processed.filename}' has no chunks to index.")
 
         with self._lock:
-            if self._vector_store is None:
-                self._vector_store = FAISS.from_documents(processed.chunks, self.embeddings)
-            else:
-                self._vector_store.add_documents(processed.chunks)
+            matrix = _normalize_vectors(
+                self.embeddings.embed_documents([c.page_content for c in processed.chunks])
+            )
+            if self._index is None:
+                self._index = faiss.IndexFlatIP(matrix.shape[1])
+            self._index.add(matrix)
+            self._documents.extend(processed.chunks)
 
             record = PaperRecord(
                 paper_id=processed.paper_id,
@@ -177,17 +259,12 @@ class PaperVectorStore:
                 return False
 
             del self._papers[paper_id]
-            if self._vector_store is not None:
-                remaining_docs = [
-                    doc
-                    for doc in self._vector_store.docstore._dict.values()
-                    if (doc.metadata or {}).get("paper_id") != paper_id
-                ]
-                if remaining_docs:
-                    self._vector_store = FAISS.from_documents(remaining_docs, self.embeddings)
-                else:
-                    self._vector_store = None
-
+            remaining_docs = [
+                doc
+                for doc in self._documents
+                if (doc.metadata or {}).get("paper_id") != paper_id
+            ]
+            self._rebuild_index_from_documents(remaining_docs)
             self._persist_faiss()
             self._save_manifest()
             return True
@@ -200,25 +277,25 @@ class PaperVectorStore:
     ) -> list[RetrievedChunk]:
         """Run FAISS similarity search, optionally constrained to selected paper IDs."""
         with self._lock:
-            if self._vector_store is None or not query.strip():
+            if self._index is None or not self._documents or not query.strip():
                 return []
 
-            total = self.total_chunks()
-            if total == 0:
-                return []
-
+            total = len(self._documents)
             allowed = set(paper_ids) if paper_ids else None
-            # Fetch a wider candidate pool before metadata filtering so filtered queries
-            # still return up to k chunks when multiple papers are indexed.
             fetch_k = min(total, max(k * 4, 24)) if allowed else min(total, k)
-            results = self._vector_store.similarity_search_with_score(query, k=fetch_k)
+
+            query_vec = _normalize_vectors([self.embeddings.embed_query(query)])
+            scores, indices = self._index.search(query_vec, fetch_k)
 
             chunks: list[RetrievedChunk] = []
-            for doc, score in results:
+            for score, doc_idx in zip(scores[0], indices[0]):
+                if doc_idx < 0 or doc_idx >= total:
+                    continue
+                doc = self._documents[doc_idx]
                 doc_pid = (doc.metadata or {}).get("paper_id")
                 if allowed is not None and doc_pid not in allowed:
                     continue
-                chunks.append(_doc_to_chunk(doc, score=score))
+                chunks.append(_doc_to_chunk(doc, score=float(score)))
                 if len(chunks) >= k:
                     break
             return chunks
@@ -231,7 +308,7 @@ class PaperVectorStore:
     ) -> list[RetrievedChunk]:
         """Retrieve up to k_per_paper chunks independently for each paper_id."""
         with self._lock:
-            if self._vector_store is None or not paper_ids:
+            if self._index is None or not paper_ids:
                 return []
 
             collected: list[RetrievedChunk] = []
@@ -252,12 +329,12 @@ class PaperVectorStore:
     ) -> list[RetrievedChunk]:
         """Select broad representative chunks for a paper (overview + semantic hits)."""
         with self._lock:
-            if self._vector_store is None or paper_id not in self._papers:
+            if self._index is None or paper_id not in self._papers:
                 return []
 
             paper_docs = [
                 doc
-                for doc in self._vector_store.docstore._dict.values()
+                for doc in self._documents
                 if (doc.metadata or {}).get("paper_id") == paper_id
             ]
             if not paper_docs:
@@ -266,17 +343,14 @@ class PaperVectorStore:
             paper_docs.sort(key=lambda d: int((d.metadata or {}).get("chunk_index", 0)))
             selected_by_idx: dict[int, RetrievedChunk] = {}
 
-            # Always include the opening chunks (title, abstract, introduction).
             for doc in paper_docs[:3]:
                 c = _doc_to_chunk(doc, score=0.0)
                 selected_by_idx[c.chunk_index] = c
 
-            # Include closing chunks (conclusion, limitations, future work).
             for doc in paper_docs[-2:]:
                 c = _doc_to_chunk(doc, score=0.0)
                 selected_by_idx[c.chunk_index] = c
 
-            # Fill remaining budget with semantic hits targeting methodology & findings.
             semantic_query = (
                 query_hint
                 or "research problem objectives methodology dataset experiments results findings limitations conclusion"
@@ -286,7 +360,6 @@ class PaperVectorStore:
                     break
                 selected_by_idx.setdefault(hit.chunk_index, hit)
 
-            # Backfill evenly if still under budget.
             if len(selected_by_idx) < min(max_chunks, len(paper_docs)):
                 step = max(1, len(paper_docs) // max_chunks)
                 for doc in paper_docs[::step]:

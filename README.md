@@ -1,11 +1,11 @@
 # Research Paper Assistant
 
-An AI-assisted Research Paper Assistant built with **Python**, **LangChain**, **LangGraph**, **FAISS**, **PyMuPDF**, **FastEmbed**, **FastAPI**, and **Groq Llama** models.
+An AI-assisted Research Paper Assistant built with **Python**, **LangChain**, **LangGraph**, **FAISS**, **pypdf**, **FastAPI**, and **Groq Llama** models.
 
 ## Features
 
-- **Multi-PDF Ingestion & Chunking**: Extracts page-indexed text from uploaded PDFs via PyMuPDF, cleans hyphenated line breaks, warns on scanned/image-only pages, and splits documents with `RecursiveCharacterTextSplitter`.
-- **FAISS Vector Indexing**: Embeds chunks with `FastEmbedEmbeddings` (`BAAI/bge-small-en-v1.5`) and persists a local FAISS index (`data/faiss_index`) alongside paper metadata (`data/papers.json`).
+- **Multi-PDF Ingestion & Chunking**: Extracts page-indexed text from uploaded PDFs via `pypdf`, cleans hyphenated line breaks, warns on scanned/image-only pages, and splits documents with `RecursiveCharacterTextSplitter`.
+- **FAISS Vector Indexing**: Embeds chunks into L2-normalized dense vectors (`HashNgramEmbeddings` by default for fast serverless cold starts, or optional `FastEmbedEmbeddings` with `EMBEDDING_PROVIDER=fastembed`) and persists a local FAISS `IndexFlatIP` index (`data/faiss_index`, or `/tmp/research_paper_assistant` on read-only serverless hosts like Vercel) alongside paper metadata (`data/papers.json`).
 - **LangGraph Stateful Workflow**:
   - `validate_request` → `retrieve_context` → (`extract_per_paper` for multi-paper comparison) → `generate_response` → `verify_grounding` → `format_output`
 - **4 Core Workflows**:
@@ -19,7 +19,7 @@ An AI-assisted Research Paper Assistant built with **Python**, **LangChain**, **
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements-dev.txt
 cp .env.example .env
 # Add your GROQ_API_KEY to .env (or enter it in the UI Settings panel)
 ```
