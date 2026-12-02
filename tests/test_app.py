@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-import fitz
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.embeddings import Embeddings
@@ -48,7 +48,7 @@ class DeterministicEmbeddings(Embeddings):
 
 def make_pdf_bytes(title: str, pages: list[str], set_metadata_title: bool = True) -> bytes:
     """Create a valid multi-page PDF in memory using PyMuPDF."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     if set_metadata_title:
         doc.set_metadata({"title": title})
     for text in pages:
@@ -85,7 +85,7 @@ def test_process_pdf_bytes_extracts_pages_and_chunks():
 
 
 def test_process_pdf_bytes_rejects_empty_text_pdf():
-    doc = fitz.open()
+    doc = pymupdf.open()
     doc.new_page()  # blank page, simulating scanned image-only PDF without OCR
     blank_bytes = doc.tobytes()
     doc.close()

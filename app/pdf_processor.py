@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -76,7 +76,7 @@ def process_pdf_bytes(
         raise PDFExtractionError(f"Uploaded file '{filename}' is empty.")
 
     try:
-        pdf_doc = fitz.open(stream=file_bytes, filetype="pdf")
+        pdf_doc = pymupdf.open(stream=file_bytes, filetype="pdf")
     except Exception as exc:
         raise PDFExtractionError(f"Could not parse '{filename}' as a valid PDF: {exc}") from exc
 
