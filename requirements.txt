@@ -1,8 +1,0 @@
-fastapi
-uvicorn
-python-multipart
-pymupdf
-numpy
-groq
-langdetect
-pydantic

@@ -1,6 +1,21 @@
-__pycache__/
-*.pyc
-.env
+# Virtual environments
 .venv/
-temp_uploads/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment variables
+.env
+
+# Runtime persisted data (uploaded PDFs, FAISS index, metadata)
+data/
+
+# IDE / OS
 .DS_Store
+.vscode/
+.idea/

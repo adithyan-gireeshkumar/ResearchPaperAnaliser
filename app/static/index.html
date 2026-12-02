@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Research Paper Assistant</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-badge">RAG · LangGraph · FAISS · Groq</div>
+          <h1>Research Paper Assistant</h1>
+          <p class="brand-sub">Upload PDFs to summarise, extract, query, and compare papers.</p>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Upload PDFs</h2>
+          </div>
+          <label id="dropZone" class="drop-zone" for="pdfInput">
+            <input id="pdfInput" type="file" accept=".pdf,application/pdf" multiple hidden />
+            <span class="drop-icon">📄</span>
+            <span class="drop-title">Drop research PDFs here</span>
+            <span class="drop-hint">or click to browse (multi-file supported)</span>
+          </label>
+          <div id="uploadStatus" class="status-line hidden"></div>
+        </section>
+
+        <section class="panel papers-panel">
+          <div class="panel-header">
+            <h2>2. Indexed Papers (<span id="paperCount">0</span>)</h2>
+            <div class="paper-actions">
+              <button id="selectAllBtn" class="btn-link" type="button">All</button>
+              <button id="selectNoneBtn" class="btn-link" type="button">None</button>
+            </div>
+          </div>
+          <p class="helper-text">Select papers to scope Q&amp;A, summary, extraction, or comparison.</p>
+          <ul id="paperList" class="paper-list"></ul>
+        </section>
+
+        <section class="panel settings-panel">
+          <details>
+            <summary>Model &amp; Retrieval Settings</summary>
+            <div class="settings-body">
+              <div class="field">
+                <label for="groqKeyInput">Groq API Key <span id="serverKeyBadge" class="badge hidden">Server .env</span></label>
+                <input
+                  id="groqKeyInput"
+                  type="password"
+                  placeholder="gsk_... (optional if set on server)"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="field">
+                <label for="modelSelect">Llama Model</label>
+                <select id="modelSelect"></select>
+              </div>
+              <div class="field">
+                <label for="topKRange">Retrieved Chunks (Top-K): <span id="topKValue">6</span></label>
+                <input id="topKRange" type="range" min="2" max="12" value="6" />
+              </div>
+            </div>
+          </details>
+        </section>
+      </aside>
+
+      <main class="workspace">
+        <header class="workspace-header">
+          <nav class="tabs" role="tablist">
+            <button class="tab active" data-task="qa" type="button">Ask &amp; Chat (Q&amp;A)</button>
+            <button class="tab" data-task="summarize" type="button">Summarise</button>
+            <button class="tab" data-task="extract" type="button">Extract Insights</button>
+            <button class="tab" data-task="compare" type="button">Compare Papers</button>
+          </nav>
+          <div class="header-actions">
+            <button id="exportMdBtn" class="btn btn-secondary" type="button" disabled>Export .md</button>
+            <button id="exportJsonBtn" class="btn btn-secondary" type="button" disabled>Export .json</button>
+          </div>
+        </header>
+
+        <section id="modeBanner" class="mode-banner"></section>
+
+        <section id="resultsArea" class="results-area">
+          <div id="emptyState" class="empty-state">
+            <h3>Ready to analyse research papers</h3>
+            <p>
+              Upload one or more research-paper PDFs on the left, choose a workflow tab above,
+              and inspect grounded answers with page citations and LangGraph execution traces.
+            </p>
+            <div class="quick-chips" id="quickChips">
+              <button class="chip" data-prompt="What is the main research problem and proposed solution?" type="button">Main problem &amp; solution</button>
+              <button class="chip" data-prompt="What datasets and evaluation metrics are used?" type="button">Datasets &amp; metrics</button>
+              <button class="chip" data-prompt="What limitations and future work do the authors report?" type="button">Limitations &amp; future work</button>
+            </div>
+          </div>
+
+          <div id="chatThread" class="chat-thread hidden"></div>
+          <div id="reportView" class="report-view hidden"></div>
+        </section>
+
+        <form id="promptForm" class="prompt-bar">
+          <textarea
+            id="promptInput"
+            rows="2"
+            placeholder="Ask a question about the selected papers..."
+          ></textarea>
+          <button id="runBtn" class="btn btn-primary" type="submit">Run Workflow</button>
+        </form>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
